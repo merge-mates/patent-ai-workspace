@@ -8,7 +8,7 @@
 
 import logging
 
-from patent_ai.core.bundle_errors import BUNDLE_ERRORS, why
+from patent_ai.core.bundle_errors import BUNDLE_ERRORS, failed_status, why
 from patent_ai.core.f4_response_draft.amendment import (
     DELETED_TEXT,
     LEGALITY_NOTICE,
@@ -118,6 +118,7 @@ def _drafts_and_checks(
     oa_id = inp.oa.oa_id
     limit_note = final_limit_note(inp.oa, options)
     case = None
+    case_failed: list[Status] = []
     if not options.amendment_enabled:
         # 의견서만: 보정안 단계를 부르지 않고 바깥 보정 결과로 의견서를 쓴다 (11/26 P5).
         # 바깥 보정 결과가 없으면 사건 단위 보정안(은진 E 판)을 한 번 만들어 그것을 쓴다 (이 브랜치)
@@ -128,6 +129,7 @@ def _drafts_and_checks(
             except BUNDLE_ERRORS as e:
                 # 보정안이 실패해도 의견서는 "보정 결과 없음"으로 쓴다 (사람이 보정을 직접 정함)
                 logger.warning("f4.case_amendment %s: %s (보정안 없이 의견서만)", oa_id, why(e))
+                case_failed.append(failed_status(e))
         amendment = external_claims(inp)
         opinion = build_opinion_v2(inp, directions, ctx)
     elif options.opinion_after_amendment:
@@ -150,6 +152,7 @@ def _drafts_and_checks(
     # 모델 호출 실패·상한으로 보류한 묶음의 status: 같은 등급에 가려지지 않게 맨 앞에 둔다.
     # 실행 status와 초안 status가 같은 목록을 쓴다
     lead_statuses = [
+        *case_failed,
         *[d.status for d in directions if not d.candidates and d.needs_recheck],
         *opinion.failed_statuses,
         *amendment.failed_statuses,
@@ -176,6 +179,10 @@ def _drafts_and_checks(
             flag(f)
     for f in [*opinion.flags, *amendment.flags]:  # 초안이 없어도(모두 보류) 표시는 남긴다
         flag(f)
+
+    if case_failed:
+        # 보정안이 없으면 의견서가 "보정 없이 반박"처럼 보이므로 보정은 사람이 정한다고 드러낸다
+        flag(Flag.NEEDS_HUMAN_REVIEW)
 
     # 지원 안 하는 거절이유: status는 나쁘게 하지 않고 번호와 표시만 남긴다
     unsupported = [r.no for r in inp.oa.rejections if not r.supported]

@@ -11,13 +11,14 @@
 
 import dataclasses
 
-from test_f4_opinion_v2 import CASE_WITH, ORACLE, UNIT_OUT, _answer, _case, _resp
+from test_f4_opinion_v2 import CASE_WITH, CASE_WITHOUT, ORACLE, UNIT_OUT, _answer, _case, _resp
 
 from patent_ai.core.f4_response_draft.config import load_f4_options
 from patent_ai.core.f4_response_draft.inputs import F4Input
 from patent_ai.core.f4_response_draft.run import run_f4
 from patent_ai.core.llm.limits import CallBudget, MemoryRecorder, RunContext
 from patent_ai.core.llm.transport import FakeTransport
+from patent_ai.core.schemas.common import Flag, StatusValue, UnverifiedReason
 
 OK = {"value": "confirmed", "checked": "원문 대조"}
 OA_PAGES = {
@@ -111,3 +112,29 @@ def test_다른_안에서만_고친_항은_검토해_볼_항으로_남는다():
     assert set(extra) == {2}  # 1·3항은 1번 안에도 있어 빠진다
     assert extra[2].action == "delete" and extra[2].drafts == [2]
     assert extra[2].reason == "1항에 합침"
+
+
+def test_보정안_단계가_실패하면_결과에_실패가_남는다():
+    """PR #353 리뷰(막음): 실패가 로그에만 남으면 화면에는 "보정 없이 반박" 의견서만 보인다."""
+    t = FakeTransport(
+        {
+            "f4.case_amendment": [_resp({"엉뚱한": 1}), _resp({"엉뚱한": 1})],
+            "f4.direction": [_answer("direction_inventive"), _answer("direction_clarity")],
+            "f4.opinion_unit": [_resp(UNIT_OUT), _resp(UNIT_OUT)],
+            "f4.opinion_case": [_resp(CASE_WITHOUT)],
+        }
+    )
+    ctx = RunContext(run_id="r_1", budget=CallBudget(), recorder=MemoryRecorder(), transport=t)
+    data = _case(None)
+    data["oa_pages"] = OA_PAGES
+    options = dataclasses.replace(
+        load_f4_options(), amendment_enabled=False, case_amendment_enabled=True
+    )
+    out = run_f4(F4Input.model_validate(data), ctx=ctx, options=options)
+
+    assert out.amendment_strategy is None
+    assert Flag.NEEDS_HUMAN_REVIEW in out.flags
+    assert out.status.value == StatusValue.UNVERIFIED
+    assert out.status.reason == UnverifiedReason.NOT_EXTRACTED
+    assert out.drafts is not None
+    assert out.drafts.status.value == StatusValue.UNVERIFIED
